@@ -20,6 +20,7 @@ import (
 var opts struct {
 	ClusterName   string `long:"cluster-name" description:"Show cluster name in message (optional)"`
 	FailedMessage string `long:"failed-message" description:"Custom failed message (optional)"`
+	LogLines      int    `long:"log-lines" description:"Number of log lines to include in failure notifications (default: 0 - disabled)" default:"0"`
 }
 
 func main() {
@@ -32,6 +33,17 @@ func main() {
 	clusterName := opts.ClusterName
 	failedMessage := opts.FailedMessage
 	pastJobs := make(map[string]bool)
+
+	// Validate and log logLines parameter
+	if opts.LogLines < 0 {
+		opts.LogLines = 0
+	}
+	if opts.LogLines > 0 {
+		log.Printf("log-lines set to %d", opts.LogLines)
+		if opts.LogLines > 100 {
+			log.Printf("Warning: log-lines set to %d. Large values may cause slow notifications or message size issues.", opts.LogLines)
+		}
+	}
 
 	client, err := k8s.NewClient()
 	if err != nil {
@@ -71,7 +83,15 @@ func main() {
 					// Send failed notifications.
 					if job.Status.Failed > 0 {
 						if job.Status.StartTime.Add(5*time.Hour).Unix() > time.Now().Unix() {
-							err = slack.SendSlackMessage(message.JobFailure(clusterName, job.Name, failedMessage))
+							var logs string
+							if opts.LogLines > 0 {
+								logs, err = client.GetJobLogs(namespace, job.Name, opts.LogLines)
+								if err != nil {
+									logs = fmt.Sprintf("--- Log Fetch Failed ---\nError: %v", err)
+									log.Printf("Warning: Failed to fetch logs for job %s: %v", job.Name, err)
+								}
+							}
+							err = slack.SendSlackMessage(message.JobFailure(clusterName, job.Name, failedMessage, logs))
 							if err != nil {
 								log.Fatalf("sending a message to slack failed %v", zap.Error(err))
 							}
